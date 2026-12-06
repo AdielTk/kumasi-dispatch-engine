@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: "Kumasi Dispatch Engine"
+message: "If you use this software, please cite it as below."
+type: software
+authors:
+  - family-names: "Tweneboah-Koduah"
+    given-names: "Adiel"
+repository-code: "https://github.com/AdielTk/kumasi-dispatch-engine"
+abstract: >-
+  A discrete-event simulation of emergency ambulance dispatch and blood
+  allocation for the Kumasi Metropolitan Area, Ghana, implementing
+  shortest-path (Dijkstra, A*, bidirectional, ALT), assignment
+  (Kuhn-Munkres), facility-location (p-median) and minimum-cost-flow
+  algorithms, each measured against the naive policy it replaces using
+  paired replications with common random numbers.
+keywords:
+  - emergency medical services
+  - ambulance dispatch
+  - operations research
+  - facility location
+  - discrete-event simulation
+  - Ghana
+license: MIT
+version: 1.0.0
+date-released: "2026-12-06"
