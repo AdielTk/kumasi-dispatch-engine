@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kumasi Dispatch Engine</title>
+<meta name="description" content="Ambulance dispatch and blood allocation for Kumasi, Ghana, on the real OpenStreetMap street network.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -35,11 +36,11 @@ header.top{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;justify-con
 <header class="top">
   <div class="brand">
     <h1>Kumasi Dispatch Engine</h1>
-    <p>Ambulance allocation and blood matching for the Kumasi Metropolitan Area, solved with shortest-path, assignment and flow algorithms over an 863-node, 1350-edge road network.</p>
+    <p>Ambulance allocation and blood matching for the Kumasi Metropolitan Area, solved with shortest-path, assignment and flow algorithms over the real Kumasi street network from OpenStreetMap.</p>
   </div>
   <div class="stamp">
-    road network <b id="s-nodes">863</b> nodes / <b id="s-edges">1350</b> edges<br>
-    receiving facilities <b>7</b> &middot; demand surface from city centre<br>
+    road network <b id="s-nodes">38,955</b> nodes / <b id="s-edges">101,438</b> directed arcs<br>
+    OpenStreetMap, ODbL &middot; 7 receiving facilities &middot; drag to pan, scroll to zoom<br>
     simulation clock <b id="s-clock">day 1 &middot; 00:00</b>
   </div>
 </header>
@@ -83,7 +84,7 @@ nav.tabs button:hover{color:var(--text)}
     <div>
       <div class="card" style="padding:0;overflow:hidden">
         <div class="mapbox">
-          <canvas id="map" width="1100" height="730"></canvas>
+          <canvas id="map" width="1500" height="1000"></canvas>
           <div class="legend">
             <span><i style="background:var(--p1)"></i>P1 immediate</span>
             <span><i style="background:var(--p2)"></i>P2 urgent</span>
@@ -91,6 +92,7 @@ nav.tabs button:hover{color:var(--text)}
             <span><i style="background:var(--good)"></i>unit available</span>
             <span><i style="background:var(--accent)"></i>unit responding</span>
             <span><i style="background:#fff"></i>hospital</span>
+            <span><i style="background:var(--accent);background:none;border:1px solid var(--accent)"></i>standby post</span>
           </div>
         </div>
         <div class="runbar">
@@ -169,7 +171,7 @@ table.data td.lo{color:var(--crit)}
 <section class="tabpanel" id="p-routing" role="tabpanel" aria-labelledby="t-routing" hidden>
   <div class="lab">
     <div class="card" style="padding:0;overflow:hidden">
-      <div class="mapbox"><canvas id="rmap" width="1100" height="730"></canvas>
+      <div class="mapbox"><canvas id="rmap" width="1500" height="1000"></canvas>
         <div class="legend"><span><i style="background:var(--route)"></i>shortest path</span><span><i style="background:#2b4a63"></i>nodes settled by the search</span><span><i style="background:var(--accent)"></i>origin / destination</span></div>
       </div>
       <div class="runbar">

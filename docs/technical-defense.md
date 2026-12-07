@@ -1,322 +1,301 @@
 # Kumasi Dispatch Engine — Technical Defense
 
-Adiel Tweneboah-Koduah · December 2026
+Adiel Tweneboah-Koduah · second edition, December 2026
 
-A companion to the live system. Every number in this document was produced by the code that runs the simulator, over repeated simulated days, with paired replications.
+A companion to the live system. Every number here was produced by the code that runs the simulator, over repeated simulated days, with paired replications.
+
+> **What changed in this edition.** The first edition ran on a road network built by hand from approximate landmark coordinates, and said so. This edition runs on the real Kumasi street network from OpenStreetMap: 38,955 nodes, 101,438 directed arcs. Two things followed. One-way streets made the graph directed, which invalidated the landmark heuristic as originally formulated and forced a rewrite. And one finding reversed outright: diverting ambulances that are already returning to base measured 1.7% *worse* on the synthetic map and is 17.2% *better* on the real one. Every figure below has been re-measured.
 
 ## The claim
 
-Moving the same eight ambulances to better standby posts cuts mean response in Kumasi by 11.0% and raises 8-minute coverage by 9.7 percentage points, at no cost. That is the largest effect this study found, and it comes from an algorithm, not a budget.
+On the real Kumasi street network, the largest single improvement available to an ambulance service with a fixed fleet is **letting units that are driving back to base turn around and take a new call on the way: 17.2% off mean response time** (t = −8.04). It is not an optimisation algorithm. It is a dispatch rule that costs nothing to adopt.
 
-The system models emergency medical response across the Kumasi Metropolitan Area: calls arrive, a dispatcher assigns ambulances, units travel on a road network, treat, transport to a receiving facility and return, while a blood bank allocates units against compatibility constraints. Four algorithmic layers sit underneath — shortest path, assignment, facility location and minimum-cost flow — and each one is measured against the naive policy it replaces.
+Four findings sit around it:
 
-Four findings, each with its evidence below:
+1. **Routing.** A\* with landmark bounds settles 12.9× fewer nodes than Dijkstra per query and still returns the exact optimum. On the synthetic network the same technique bought 6.2×.
+2. **Assignment in routine operations: no measurable gain.** Solving the dispatch assignment optimally changed mean response by +0.2% (t = 1.31), because 97.0% of dispatch rounds offer no choice at all.
+3. **Assignment in mass casualty: large gain.** With twelve casualties, the same algorithm reaches the most critical patients in 12.0 minutes instead of 18.2.
+4. **Siting beats dispatching, while the fleet has slack.** Better standby posts cut response 6.4% at six calls an hour and nothing at seven.
 
-1. **Routing.** A\* with landmark bounds settles 6.2x fewer nodes than Dijkstra per query and still returns the exact optimum. Relaxing optimality on top of that buys almost nothing.
-2. **Assignment in routine operations: no measurable gain.** Solving the dispatch assignment optimally changed mean response by 0.0% (t = -0.07). The reason is measurable: 97.0% of dispatch rounds offer no choice at all — one open call, or one free unit.
-3. **Assignment in mass casualty: large gain.** When casualties cluster, the same algorithm reaches the most critical patients in 11.4 minutes instead of 20.0 — a 42.9% cut at twelve casualties.
-4. **Siting beats dispatching.** Where units wait between calls matters more than how they are assigned, by an order of magnitude.
-
-The third and fourth findings are the interesting pair. Optimisation pays in the band between *nothing to choose* and *not enough to go round*. Outside that band, the binding constraint is capacity, and no allocation rule can argue with it.
+The pattern: optimisation pays in the band between *nothing to choose* and *not enough to go round*. Outside that band the binding constraint is capacity, and no allocation rule argues with capacity.
 
 ## The road network
 
-The graph has 863 nodes, 1350 undirected edges and 264 km of road, and it is connected — verified by breadth-first search, which returns a single component of 863.
+38,955 nodes, 101,438 directed arcs, 5,507 km of road, covering 6.59–6.79 °N and 1.50–1.73 °W — the Kumasi Metropolitan Area and its immediate periphery.
 
-It is built in three stages. First, 56 landmarks are placed by hand at real Kumasi localities and receiving facilities, with approximate coordinates. Second, those landmarks are joined into corridors that follow the real arterial structure of the city: the Accra road east through Oforikrom and KNUST to Fumesua, the Sunyani road west through Sofoline to Abuakwa, the Offinso road north through Suame, the Lake Road south through Ahodwo and Kaase. Each corridor is then subdivided into waypoints roughly 190 m apart, so that travel times vary continuously along a route rather than jumping between junctions. Third, cross-streets are added: any two nodes between 80 m and 330 m apart that are not already joined get a local link, capped at two extra links per node. That last step is what turns a set of chains into a street network with genuine route alternatives, which is a precondition for any routing comparison to be meaningful.
+The data is an OpenStreetMap extract (ODbL, © OpenStreetMap contributors), taken from the Ghana-wide road dataset in `Eselase-Noble/ghmap`, which pulled it from the Overpass API across seven highway classes. `tools/build-kumasi-network.py` clips it to the bounding box, renumbers nodes, expands two-way ways into arc pairs, and keeps the largest strongly connected component.
 
-Each edge carries a road class and a travel time.
+**Why the strongly connected component matters.** The raw extract contains 119 strongly connected components. The largest holds 38,955 of 39,464 nodes (98.7%); the rest are one-way pockets and mapping gaps from which some destination cannot be reached, or which cannot be reached at all. On an undirected graph a simple connectivity check suffices. On a directed one it does not: a node can be reachable and yet unable to reach anything. Keeping those nodes would let a routing query legitimately return no path mid-simulation.
 
-| Class | Free-flow speed | Role |
+| Class | Free-flow speed | Segments |
 | --- | --- | --- |
-| Highway / ring | 65 km/h | Trunk roads and ring segments |
-| Arterial | 42 km/h | Main city corridors |
-| Collector | 27 km/h | Links between corridors |
-| Local | 18 km/h | Cross-streets |
+| Trunk | 70 km/h | 482 |
+| Primary | 55 km/h | 299 |
+| Secondary | 45 km/h | 651 |
+| Tertiary | 35 km/h | 4,627 |
+| Residential | 22 km/h | 45,259 |
 
-Travel time on an edge is `distance x load / free-flow speed`, where `load` is a congestion factor above 1. Load rises toward the city centre on a decaying exponential — up to about 1.85x slower around Kejetia and Adum than on the periphery — with a small fixed per-edge variation so that no two parallel routes are identical. A traffic surge multiplier on top of that models peak hours.
+Travel time on an arc is `length × load / free-flow speed`, where `load` rises toward the city centre on a decaying exponential, up to about 1.85× slower around Kejetia and Adum than on the periphery. A surge multiplier models peak hours.
 
-**What this geometry is, and is not.** The coordinates are hand-placed approximations, not surveyed GIS data, and the corridors are a stylised version of the real road layout. Travel times are modelled, not observed. The network is therefore realistic in structure — it has a dense core, radial arterials, a ragged periphery and a congestion gradient — but it is not a map of Kumasi, and no absolute response time in this document should be read as a prediction of what the National Ambulance Service would record. Every comparison in this document is *between policies on the same network*, which is exactly the comparison that survives the geometry being synthetic. Replacing the graph with an OpenStreetMap extract of Kumasi is a drop-in change: nothing above the graph layer knows where the coordinates came from.
+Seven receiving facilities are snapped to their nearest road node, between 6 m and 105 m from the stated coordinate. 532 OSM place names are carried through so the dispatch log can name real neighbourhoods.
 
-## Shortest path: four algorithms, one answer
+**What this geometry is, and is not.** The roads, their classes and their directions are real. The speeds, the congestion gradient and the demand surface are modelled. OSM residential coverage is uneven — densely mapped in some neighbourhoods, sparse in others — which biases the demand surface toward well-mapped areas.
 
-Every routing query returns the same travel time. The algorithms differ only in how much of the city they examine to find it, and that difference is the whole engineering argument.
+## Shortest path on a directed graph
 
-**Priority queue.** All four searches run on a binary min-heap with an index array mapping each node to its heap slot, which gives decrease-key in O(log V) instead of the lazy-insertion trick that lets the heap grow to O(E). Push, pop and decrease-key are all O(log V); the heap allocates no objects in the hot loop, using typed arrays throughout.
+**Priority queue.** All searches run on a binary min-heap with an index array giving decrease-key in O(log V), typed arrays throughout, no allocation in the hot loop.
 
-**Dijkstra.** O((V + E) log V) with that heap. Settles nodes in order of distance from the origin, which means it explores a disc around the origin and settles roughly half the network before reaching a distant destination.
+**Dijkstra**, O((V+E) log V), settles nodes in order of distance from the origin: a disc around the source. On this network a point-to-point query settles 19,733 nodes on average, about half the graph.
 
-**A\* with a great-circle bound.** Same loop, ordered by `g(u) + h(u)` instead of `g(u)`. The heuristic divides the great-circle distance to the target by the fastest speed anywhere on the network:
-
-```latex
-h(u) = \frac{\mathrm{haversine}(u, t)}{V_{\max}}, \qquad V_{\max} = \max_{e \in E} \frac{v_e^{\text{free}}}{\mathrm{load}_e}
-```
-
-*Admissibility.* Let P be any path from u to t. Its travel time is the sum over its edges of `dist_e x load_e / v_e`, and each term is at least `dist_e / V_max` by the definition of V\_max. So the time of P is at least the road distance along P divided by V\_max, and the road distance along P is at least the great-circle distance from u to t by the triangle inequality. Hence h(u) never exceeds the true remaining cost. The same argument applied to a single edge gives consistency: `h(u) <= cost(u,v) + h(v)`, so no node is ever re-settled.
-
-Note that V\_max is computed from the network rather than written down as a constant. An early version used the highway free-flow speed, 65 km/h, as the bound — and the per-edge variation let one edge run slightly faster than that, which broke admissibility by 33 milliseconds. The empirical check in the test suite caught it. Deriving the bound from the graph makes the property hold by construction, whatever the parameters.
-
-**Bidirectional Dijkstra.** Two searches, one from each end, always expanding the smaller frontier, terminating when the two settled distances sum to at least the best path found so far. Two half-size discs have less area than one full-size disc, which is where the gain comes from.
-
-**ALT: A\*, Landmarks, Triangle inequality.** Eight landmarks are chosen by farthest-point selection, and an exact distance table from each is precomputed. Because the graph is undirected, the triangle inequality gives a valid bound from every landmark:
+**A\* with a great-circle bound.** The heuristic divides straight-line distance by the fastest effective speed anywhere on the network:
 
 ```latex
-h_{\text{ALT}}(u,t) = \max_{L \in \mathcal{L}} \bigl| d(L,u) - d(L,t) \bigr| \;\le\; d(u,t)
+h(u) = \frac{\mathrm{haversine}(u,t)}{V_{\max}}, \qquad V_{\max} = \max_{a \in A} \frac{\mathrm{len}_a}{\mathrm{time}_a}
 ```
 
-The maximum of several admissible bounds is admissible, and each term is consistent, so the search is still exact. This bound is far tighter than the great-circle one because it is expressed in the same currency as the cost function — actual congested travel time — rather than in free-flow kilometres. Preprocessing costs 22 ms and 54 KB of tables, and is done once at start-up.
+*Admissibility.* Any path from u to t has travel time at least its road distance divided by V_max, and its road distance is at least the great-circle distance by the triangle inequality. So h never exceeds the true remaining time. Applying the same argument to a single arc gives consistency, so no node is re-settled.
 
-The cost of the great-circle bound is worth naming precisely: the network's mean speed is well below V\_max, so the bound underestimates the remaining time by a large factor and the search degenerates toward Dijkstra. A heuristic is not good because it is geometrically natural; it is good when it is close to the truth.
+V_max is computed from the network rather than written down. In the first edition it was hard-coded to the highway free-flow speed, and a per-arc congestion quirk let one edge run fractionally faster, breaking admissibility by 33 milliseconds. Deriving the bound from the graph makes the property hold by construction.
+
+**Bidirectional Dijkstra.** Forward search follows out-arcs from the source; the reverse search follows *in*-arcs from the target. On a directed graph these are different adjacency structures, so the implementation carries both a forward and a backward CSR.
+
+**ALT, and why one-way streets break the simple version.** On an undirected graph, one distance table per landmark suffices, because `d(u,L) = d(L,u)`. Here it does not: 36 of 40 random node pairs have `d(s,t) ≠ d(t,s)`, with gaps up to 9.6%. A heuristic built on the symmetric assumption would silently return non-optimal routes.
+
+The directed formulation stores both trees per landmark — `d(L,·)` from a forward search and `d(·,L)` from a reverse one — and takes the best of two bounds:
+
+```latex
+h_{\mathrm{ALT}}(u,t) = \max_{L \in \mathcal{L}} \max\bigl( d(u,L) - d(t,L),\; d(L,t) - d(L,u) \bigr)
+```
+
+Both forms follow from the triangle inequality in a directed graph, the maximum of admissible bounds is admissible, and each is consistent. Twelve landmarks chosen by farthest-point selection cost 209 ms of preprocessing and 7.1 MB of tables.
 
 ## Routing benchmark
 
-ALT settles 6.2x fewer nodes than Dijkstra and runs 3.3x faster per query, with no loss of optimality. 500 random origin-destination pairs on the 863-node network, measured outside the browser.
+400 random origin-destination queries.
 
-| Algorithm | Nodes settled | µs / query | Speedup | Path error |
+| Algorithm | Nodes settled | ms/query | Speedup | Path error |
 | --- | --- | --- | --- | --- |
-| Dijkstra | 441 | 78 | 1.00x | optimal |
-| A\* great-circle | 308 | 69 | 1.43x | optimal |
-| Bidirectional Dijkstra | 281 | 46 | 1.57x | optimal |
-| ALT A\*, 8 landmarks | 71 | 24 | 6.24x | optimal |
-| Weighted ALT, w = 1.5 | 62 | 18 | 7.13x | +1.77% mean, +29.8% worst |
-| Weighted ALT, w = 3.0 | 56 | 28 | 7.92x | +14.1% mean, +81.6% worst |
+| Dijkstra | 19,733 | 2.90 | 1.00× | optimal |
+| A\* great-circle | 9,519 | 1.86 | 2.07× | optimal |
+| Bidirectional Dijkstra | 7,866 | 1.31 | 2.51× | optimal |
+| **ALT A\*, 12 landmarks** | **1,524** | **0.76** | **12.94×** | **optimal** |
+| Weighted ALT, w = 1.5 | 1,064 | 0.50 | 18.55× | +5.26% mean, +30.2% worst |
+| Weighted ALT, w = 3.0 | 877 | 0.38 | 22.49× | +40.15% mean, +134.1% worst |
 
-Three things in this table are worth defending.
+Three things worth defending.
 
-**The great-circle heuristic barely helps.** 1.43x is a poor return for a heuristic, and the reason is the mismatch described above: it measures free-flow kilometres against congested minutes. This is the standard failure of geometric heuristics on time-weighted road networks, and it is why production routing engines use preprocessed bounds.
+**The great-circle heuristic is weak, and more so than it looks.** 2.07× is a poor return. The bound is denominated in free-flow kilometres while the cost function is denominated in congested minutes, so it underestimates badly everywhere traffic is slower than the maximum — which is everywhere.
 
-**Nodes settled and wall-clock time do not move together.** ALT settles 6.2x fewer nodes but is only 3.3x faster, because each expansion now costs eight table lookups and a maximum instead of one haversine. Bidirectional Dijkstra settles more nodes than ALT yet has the cheapest per-expansion cost. Counting expansions alone would have given the wrong engineering answer; both columns are needed.
+**Real geometry doubled ALT's advantage.** 6.2× on the synthetic network, 12.9× here. Landmark bounds get better as the graph gets larger and more structured, which is precisely the regime real cities occupy. A method evaluated only on a toy network would have been undersold.
 
-**Weighted A\* is not worth it here.** Inflating the heuristic by w makes the search w-admissible: the returned path costs at most w times the optimum. At w = 1.5 that costs 1.77% on average and up to 29.8% on the worst query, to settle nine fewer nodes. At w = 3.0 it is slower in wall-clock terms than w = 1.5, because the search now expands cheap-looking nodes it must later undo. Once ALT has tightened the bound this far, there is little slack left to trade. The honest conclusion is that the obvious next optimisation is the wrong one.
+**Weighted A\* is a bad trade.** At w = 1.5 it settles 30% fewer nodes for a 5.3% mean and 30.2% worst-case penalty on route quality. For an ambulance that is not a trade worth making, and once ALT has tightened the bound this far there is little slack left to sell.
 
-For an ambulance dispatcher the practical point is that routing is not the bottleneck: at 24 µs a query, the system can evaluate every unit against every open call thousands of times a second. The expensive decisions are the ones made with those numbers.
+At 0.76 ms a query, routing is not the bottleneck: the system can evaluate every unit against every open call thousands of times a second.
 
 ## Dispatch as an assignment problem
 
-Every dispatch round asks: given the units that are free and the calls that are open, which unit goes to which call? That is the classical assignment problem, and solving it optimally is cheap.
+Rows are available units, columns are open calls. For each open call, **one reverse Dijkstra** gives the travel time from every node — and therefore every ambulance — into that call. On a directed graph this is not the same computation as searching outward from the call, and using the outward search would quietly answer the wrong question.
 
-**Building the cost matrix.** Rows are available units, columns are open calls. For each open call, one Dijkstra from the call site produces travel times to every node in the network at once — and therefore to every unit — in a single pass. With k open calls and m units that is k shortest-path computations rather than k x m, which is the right trade whenever m exceeds about three. The entry is then weighted by clinical priority:
+Entries are weighted by clinical priority:
 
 ```latex
 C_{ij} = w_j \cdot \bigl( \mathrm{eta}(u_i \to c_j) + \mathrm{free}(u_i) \bigr), \qquad w_{P1}=3.0,\; w_{P2}=1.5,\; w_{P3}=1.0
 ```
 
-`free(u)` is the time until a unit can start a new job, which is zero for an idle unit and for one already returning to base. The weights mean the optimiser pays triple for every minute a P1 patient waits, so it will route the nearest unit to the most critical call even when that leaves a longer trip for a delayed one.
+**The Hungarian algorithm**, O(n³) Kuhn–Munkres with potentials, padded to square with zero-cost dummies so surplus units or surplus calls need no special case. At fleet scale it runs in microseconds, so the optimal solution costs no more operationally than the naive one. Against exhaustive brute force on 400 random matrices it was optimal every time; greedy averaged 11.8% above optimal on those matrices.
 
-**The Hungarian algorithm.** The implementation is the O(n³) Kuhn-Munkres method with potentials, padding rectangular instances to square with zero-cost dummy rows or columns so that surplus units or surplus calls are handled without special cases. It returns a provably minimum-cost perfect matching. At the sizes that occur here — never more than about twenty units against twenty calls — it runs in microseconds, so the optimal solution costs no more operationally than the naive one.
+**Baselines:** *greedy nearest* (repeatedly take the globally cheapest free pair) and *arrival order* (take calls in order, give each the nearest free unit).
 
-**Baselines.** Two naive policies are implemented for comparison, because a result is only as good as what it is measured against.
+**The batching window.** The dispatcher waits a few seconds before assigning, which is what allows several open calls to be solved together. This is a real design parameter, and it is the parameter that creates the opportunity for optimisation at all — see the harness failure recorded under Correctness.
 
-- *Greedy nearest*: repeatedly take the globally cheapest remaining unit-call pair until one side runs out. This is what a human dispatcher does under pressure, and it is not optimal — an early cheap pairing can force an expensive one later.
-- *Arrival order (FCFS)*: take calls in the order they came in and give each the nearest free unit. This is what a dispatcher does when following protocol rather than judgement.
+## Finding 1: diversion is the largest dispatch effect
 
-On 400 random cost matrices the Hungarian solution matched exhaustive brute force every time, and greedy came in 7.2% above optimal on average. That gap is the theoretical headroom. How much of it is realisable in a working ambulance service turns out to be a different question, and is the subject of the next two sections.
-
-## The simulation
-
-The simulator is discrete-event: nothing advances by time steps, and the clock jumps from one scheduled event to the next through a time-ordered heap. A day of operations costs milliseconds, which is what makes sixteen paired replications of forty-eight hours a reasonable thing to run for every configuration.
-
-**The service cycle.** Each call takes a unit through a fixed run of states:
-
-1. **Enroute** — travelling to the scene along the computed route.
-2. **On scene** — 9 to 16 minutes for P1, 6 to 11 for P2, 4 to 8 for P3.
-3. **Transport** — to the nearest receiving facility by travel time, which is already known from the dispatch computation at no extra cost.
-4. **Handover** — 12 to 22 minutes of hospital turnaround.
-5. **Returning** — back to the standby post, and divertible to a new call on the way if diversion is enabled.
-
-That totals roughly 53 minutes of committed time per call, so one unit clears about 1.13 calls an hour and eight units clear about nine. That arithmetic is what the capacity finding later makes visible.
-
-**Event invalidation.** The first version of this simulator was wrong, in a way worth recording. When a unit returning to base is diverted to a new call, its original arrive-at-base event is still sitting in the queue. It fires later, while the unit is on its way somewhere else, and the handler marks it as having arrived — recording a response time for a patient the ambulance has not reached. Response times came out flattering and the bug favoured whichever policy diverted more often, which was precisely the policy under test. The fix is a generation counter on each unit, incremented whenever a new leg starts and stamped on every event it schedules; an event whose stamp does not match is discarded. Correcting it reversed the apparent result.
-
-**Common random numbers.** Comparing dispatch policies on independently generated call streams means most of the variance in the comparison is arrival-pattern noise rather than policy effect. Instead, the incident stream — arrival times, locations, priorities, blood needs — is generated once by a policy-independent function, and every policy is run against the identical stream. On-scene and handover durations are drawn from a generator seeded by incident id, so the same patient takes the same time to treat no matter which unit arrives or in what order events interleave. The statistic reported is then the *paired* difference per replication, whose standard error is far smaller than that of the difference of means. This is why differences under half a minute can be resolved at all.
-
-**Demand.** Calls arrive as a Poisson process. Locations are sampled from an intensity surface decaying exponentially from the city centre with a 3.4 km scale, so the core generates most of the load. Priority mix is 22% P1, 41% P2, 37% P3. These are modelling choices, not Ghanaian incidence data, and the limitations section says what that costs.
-
-## Finding 1: optimal assignment changes nothing in routine operations
-
-Solving the dispatch assignment optimally instead of greedily moved mean response time by 0.0% (t = -0.07). This is a null result, it is robust, and it has a clean explanation.
-
-Ablation over 16 paired replications of 48 simulated hours, 6 calls an hour, 8 units. Each row adds one mechanism to the row above it. Times in minutes.
+Ablation over 12 paired replications of 48 simulated hours, 6 calls an hour, 8 units. Each row adds one mechanism. Minutes.
 
 | Policy | Mean | p90 | P1 mean | Reached in 8 min |
 | --- | --- | --- | --- | --- |
-| A. Nearest idle unit | 11.47 ± 0.23 | 21.3 | 12.22 | 40.4% |
-| B. + divert returning units | 11.66 ± 0.25 | 22.4 | 11.94 | 41.7% |
-| C. + optimal assignment | 11.66 ± 0.24 | 22.3 | 11.90 | 41.7% |
-| D. Arrival order (FCFS) | 11.95 ± 0.31 | 23.4 | 12.02 | 41.2% |
+| A. Nearest idle unit | 17.02 ± 0.54 | 29.0 | 20.21 | 18.8% |
+| B. + divert returning units | 14.10 ± 0.23 | 23.6 | 15.03 | 23.3% |
+| C. + optimal assignment | 14.13 ± 0.25 | 23.7 | 15.09 | 23.4% |
+| D. Arrival order (FCFS) | 14.23 ± 0.27 | 24.4 | 14.65 | 23.1% |
 
-**Why the optimiser has nothing to do.** The simulator was instrumented to record the shape of every assignment problem it actually solved. Across 3338 dispatch rounds, **97.0% were degenerate** — either one open call, or one free unit, in which case every policy picks the same thing and the Hungarian algorithm is an expensive way to write `min`. On the 100 rounds that did present a real choice, the optimal solution strictly beat greedy 12% of the time, by 11.5% on the objective. Multiply a 12% hit rate on 3% of rounds by an 11.5% effect, and the result disappears into the noise. That is exactly what the table shows.
+Paired differences: A → B is **−2.93 min, −17.2%, t = −8.04**. B → C is +0.03 min, +0.2%, t = 1.31.
 
-The 7.2% theoretical gap between greedy and optimal on random cost matrices is real. It is simply not reachable from a system where calls arrive one at a time and most units are already committed.
+**Why this reversed.** On the synthetic network, diversion cost 1.7%: pulling a unit off its way home stripped cover from the district it was returning to. On real Kumasi geometry the opposite dominates. The seven receiving facilities cluster near the centre — three within about two kilometres of each other — so a unit returning to base drives *through* the dense core where the next call is most likely to originate. Intercepting it there is almost free; making it complete the journey first is pure waste.
 
-**Diverting returning units is worse, not better.** Row A to row B costs 0.19 minutes, 1.7% (t = 2.39) — small, but consistent across replications and in the opposite direction to intuition. Pulling a unit off its way home gets it to the current call sooner, and leaves the district it was returning to cover with nobody in it. The next call there is answered from further away. Response time is not a property of individual dispatch decisions; it is a property of how the fleet is distributed in space, and a locally optimal decision can degrade that distribution. Notice that diversion does improve the P1 mean slightly (12.22 to 11.94), so the policy is not simply bad — it trades the average against the critical cases.
+This is the clearest argument in the project for using real data. The mechanism depends on where hospitals actually are relative to where demand actually is, and no hand-built approximation reproduced it.
 
-**What a null result is worth.** It redirects attention. If the dispatch rule cannot move the number, then the number is being set by something else — and the two sections after this one find what.
+**Why optimal assignment still does nothing.** Across 3,387 dispatch rounds, **97.0% were degenerate** — one open call, or one free unit — in which case every policy picks the same thing. Of the 100 rounds that presented a real choice, optimal strictly beat greedy on 29, by 6.6% on the objective. Multiply through and the effect disappears into the noise, which is exactly what the table shows.
 
-*(Arrival order, row D, is genuinely worse than both: 4.2% above row A. Ignoring proximity entirely does cost something.)*
+## Finding 2: in a mass-casualty incident, optimal assignment reaches critical patients a third sooner
 
-## Finding 2: in a mass-casualty incident, optimal assignment reaches critical patients 43% sooner
+120 paired replications per scenario, 12 units available, casualties clustered within about three minutes' travel of one epicentre, priority mix skewed to 40% P1.
 
-When casualties arrive together, every dispatch round is non-degenerate by construction, and the Hungarian algorithm earns its keep. 200 paired replications per scenario, 12 units all available, casualties clustered within about four minutes' travel of one epicentre, priority mix skewed to 40% P1.
-
-| Scenario | P1 mean, optimal | P1 mean, greedy | P1 change | Weighted objective |
+| Scenario | P1, optimal | P1, greedy | P1 change | Weighted objective |
 | --- | --- | --- | --- | --- |
-| 4 casualties | 6.68 min | 8.88 min | -24.8% | -7.9% ± 0.7 |
-| 8 casualties | 10.30 min | 15.21 min | -32.3% | -12.5% ± 0.5 |
-| 12 casualties | 11.43 min | 20.01 min | -42.9% | -17.8% ± 0.5 |
-| 16 casualties | 37.81 min | 39.76 min | -4.9% | -2.1% ± 0.3 |
+| 4 casualties | 9.59 | 10.75 | −10.8% | −4.5% ± 0.7 |
+| 8 casualties | 11.72 | 15.53 | −24.5% | −10.9% ± 0.6 |
+| 12 casualties | 12.01 | 18.16 | −33.9% | −14.3% ± 0.6 |
+| 16 casualties | 41.16 | 42.25 | −2.6% | −1.5% ± 0.3 |
 
-At twelve casualties the most critical patients are reached in 11.4 minutes rather than 20.0. For penetrating trauma or airway compromise, eight and a half minutes is not a percentage.
+At twelve casualties the most critical patients are reached in 12.0 minutes rather than 18.2. **Mean response is nearly identical** — 15.10 against 15.17 — which is the point worth stressing: the two policies reach the same people equally fast on average and differ in *who they reach first*. Greedy sorts by distance; the optimiser sorts by clinical cost. The average hides a triage failure.
 
-**Why the gain grows with size, then collapses.** Between four and twelve casualties, every extra patient adds a column to the assignment matrix and a further chance for greedy to make a locally cheap choice that strands a critical patient with a distant unit. Greedy's mean response is almost identical to optimal's throughout — 15.83 against 15.74 minutes at twelve — which is the point worth stressing: **the two policies reach the same number of people equally fast on average; they differ in who they reach first.** Greedy sorts by distance, the optimiser sorts by clinical cost. The averages hide a triage failure.
+At sixteen casualties against twelve units the advantage collapses to −1.5%, and arrival-order dispatch produces the *best* weighted objective of the three. Under genuine overload, a policy that simply takes patients in order outperforms one optimising an objective it can no longer satisfy.
 
-At sixteen casualties against twelve units the advantage vanishes to -2.1%. Four patients must wait for a unit to complete an entire cycle, roughly fifty minutes, and that wait swamps every difference in the initial allocation. The constraint has stopped being *which unit goes where* and become *how many units exist*. Note too that at this size arrival-order dispatch produces the lowest weighted objective of the three — under genuine overload, a policy that simply takes patients in order outperforms one optimising an objective it can no longer satisfy.
+## Finding 3: siting helps while the fleet has slack
 
-**The operational reading.** Optimal assignment is not an everyday improvement; it is a capability that lies dormant through ordinary shifts and pays out on the worst day of the year — a market fire, a tanker collision on the Accra road, a building collapse. It costs microseconds to have it ready. The live system's *Mass casualty* button runs exactly this comparison on a single instance and reports the gap.
-
-## Finding 3: where units wait matters more than how they are assigned
-
-Relocating the same eight ambulances to optimised standby posts cut mean response by 1.38 minutes (11.0%, t = -6.04) and raised 8-minute coverage by 9.7 percentage points (t = 9.99). No extra vehicle, crew or cedi. This is an order of magnitude more than every dispatch-rule change in this study combined.
-
-**Formulation.** This is the p-median problem: choose p standby posts from a candidate set to minimise expected travel time to a call, where the expectation is taken over the demand surface.
+p-median over 67 candidate standby posts and 38,955 demand nodes, greedy construction then Teitz–Bart swap search:
 
 ```latex
 \min_{S \subseteq \mathcal{C},\, |S| = p} \; \sum_{u \in V} w_u \cdot \min_{s \in S} d(s, u)
 ```
 
-Here `w_u` is the call intensity at node u and `d` is congested travel time. p-median is NP-hard, so the solver uses the standard two-stage heuristic: greedy construction, adding the post that most reduces the objective at each step, followed by Teitz-Bart local search, swapping an open post for a closed one whenever that improves the objective, until no single swap helps. Candidates are the 56 named junctions and facilities. Distances come from one Dijkstra per candidate, computed once.
-
-**Results.** Expected travel time to a call, in minutes, and the share of demand within an 8-minute drive.
-
 | Posts | At hospitals | Optimised | Improvement | 8-min coverage |
 | --- | --- | --- | --- | --- |
-| 4 | 10.30 | 5.88 | -42.9% | 42% → 76% |
-| 6 | 5.89 | 4.73 | -19.6% | 74% → 87% |
-| 8 | 5.59 | 3.98 | -28.8% | 74% → 93% |
+| 4 | 12.35 min | 9.07 min | −26.5% | 27% → 52% |
+| 6 | 10.25 min | 7.78 min | −24.1% | 39% → 63% |
+| 8 | 10.07 min | 7.00 min | −30.5% | 41% → 67% |
 
-The eight-post solution puts units at Adum, Santasi, Suame Magazine, Oforikrom, Dichemso, Sofoline, Ahinsan and the airport road. Hospitals cluster where hospitals were historically built — three of the seven sit within two kilometres of each other around Bantama and the centre — which is a reasonable place to treat patients and a poor place to wait for them.
+The eight-post solution places units at Kumasi centre, Aboabo, Dakodwom, Pankrono, Tanoso, Gyinyase, Amoam Achiase and Breman.
 
-**End-to-end validation.** A p-median objective is a static proxy: it assumes a unit is always available at the nearest post, which is false whenever the fleet is busy. So the solution was re-run through the full simulator against identical call streams, where queueing, turnaround and diversion all apply.
+**End-to-end validation.** The p-median objective is a static proxy: it assumes a unit is always available at the nearest post, which is false whenever the fleet is busy. Re-run through the full simulator on identical call streams at six calls an hour:
 
 | Layout | Mean response | p90 | Reached in 8 min |
 | --- | --- | --- | --- |
-| Hospital bases | 12.63 ± 0.44 | 24.9 | 38.8% |
-| Optimised posts | 11.24 ± 0.55 | 23.9 | 48.4% |
+| Hospital bases | 14.12 ± 0.27 | 23.8 | 24.0% |
+| Optimised posts | 13.22 ± 0.30 | 23.3 | 30.0% |
 
-The dynamic gain (11.0%) is smaller than the static objective suggested (28.8%), exactly as it should be — the proxy ignores the time units spend unavailable. Reporting the proxy figure alone would have overstated the result by a factor of two and a half.
+**−0.90 min, −6.4%, t = −8.15**; 8-minute responses up 6.0 percentage points, t = 6.42. The proxy promised 30.5% and delivered 6.4% — reporting the static figure alone would have overstated the result nearly fivefold.
 
-**Why this is the finding to act on.** Dispatch rules change what a controller does under pressure, which requires training and holds only while attention holds. Standby posts are a standing decision, made once, that changes the geometry every subsequent call is answered from. It is also the finding most robust to the synthetic geometry: the specific posts depend on this particular network, but the *mechanism* — facilities sited for treatment are badly sited for waiting — does not.
+### Finding 3b: the gain is conditional on slack
 
-## Finding 4: capacity is a cliff, not a slope
+This section exists because Essonam Maximin P. asked on LinkedIn whether the siting result held when call volume varied through the day. It does not hold uniformly, and the claim was narrowed. 10 paired replications of 48 h at each point.
 
-![Mean response time against call rate, showing the saturation cliff](../media/capacity-cliff.png)
+| Calls/hour | Hospital bases | Optimised | Change | t | 8-min coverage |
+| --- | --- | --- | --- | --- | --- |
+| 2 | 10.91 | 8.55 | −21.7% | −20.66 | +18.7 pts |
+| 3 | 11.22 | 9.45 | −15.8% | −12.01 | +12.5 pts |
+| 4 | 11.73 | 10.30 | −12.2% | −10.61 | +10.6 pts |
+| 5 | 12.43 | 11.41 | −8.2% | −8.09 | +8.7 pts |
+| 6 | 13.89 | 13.02 | −6.3% | −7.35 | +5.4 pts |
+| 7 | 16.01 | 15.69 | −2.0% | −1.76 | +4.4 pts |
+| 8 | 20.88 | 20.19 | −3.3% | −3.18 | +3.1 pts |
 
-*Simulator output. 8 replications of 48 h per point, 8 units, optimal assignment, diversion on.*
+Under demand that varies across the day — night trough, two daytime peaks, generated by thinning a non-homogeneous Poisson process, same daily total as a flat 6/h — the gain shrinks to **−2.1%**. Restore slack and it returns, on identical demand:
 
-Between six and nine calls an hour, mean response goes from 12.4 to 74.5 minutes. The 90th percentile goes from 24 minutes to 137.
+| Fleet | Hospital bases | Optimised | Change | t |
+| --- | --- | --- | --- | --- |
+| 8 | 18.40 | 18.03 | −2.1% | −3.10 |
+| 10 | 13.14 | 11.53 | −12.3% | −14.16 |
+| 12 | 11.53 | 9.47 | −17.8% | −24.25 |
+| 16 | 10.59 | 8.11 | −23.4% | −22.28 |
 
-This is the standard behaviour of a queue approaching saturation, and the arithmetic behind it is simple. Each call commits a unit for roughly 53 minutes, so one unit clears about 1.13 calls an hour and eight clear about nine. Below that rate the fleet absorbs arrivals and waiting time is bounded; above it the queue grows for as long as the overload lasts, and response time is set by the length of the backlog rather than by distance. The dashed vertical line marks where that transition sits.
+Optimised posts pay off only while units are parked at them. Under saturation none ever is, so the location of the post stops mattering. **Siting and fleet size are complements, not substitutes:** you cannot park your way out of a fleet that is too small.
 
-Three consequences worth stating in front of anyone who plans an ambulance service.
+On real geometry the effect fades rather than inverting, which is a softer version of what the synthetic network showed. The direction of the correction was right; its magnitude was not.
 
-- **Averages are useless near the cliff.** A service running at 88% of capacity has a 36-minute mean. Shave ten minutes off hospital turnaround and it has an 18-minute mean. Nothing about the fleet changed.
-- **No dispatch rule can hold this line.** The assignment optimiser, the routing engine and the siting solution together move response time by a few minutes. The cliff moves it by an hour. Past saturation, the only levers are more units, faster turnaround, or fewer calls.
-- **Measure turnaround before buying vehicles.** Handover is 12-22 minutes in this model, about a third of each call's committed time. Cutting it is capacity, and it costs a process change rather than a procurement.
+## Finding 4: capacity is a cliff
+
+Mean response against call rate, 8 units at hospital bases, optimal assignment with diversion.
+
+| Calls/hour | Mean | p90 | Reached in 8 min |
+| --- | --- | --- | --- |
+| 2 | 10.79 | 18.0 | 33.8% |
+| 4 | 11.38 | 19.2 | 31.0% |
+| 6 | 13.15 | 21.7 | 25.5% |
+| 7 | 15.01 | 25.0 | 21.2% |
+| 8 | 18.13 | 30.9 | 17.0% |
+| 9 | 26.60 | 47.1 | 11.5% |
+| 10 | 50.49 | 83.8 | 6.8% |
+
+Each call commits a unit for roughly 50 minutes — travel, 4–16 minutes on scene, transport, 12–22 minutes of hospital handover, and the return. Eight units therefore clear something under ten calls an hour, and the curve turns upward as that bound approaches.
+
+Three consequences worth stating to anyone who plans an ambulance service:
+
+- **Averages are useless near the cliff.** Shave ten minutes off hospital turnaround and the same fleet moves back down the curve. Nothing about the vehicles changed.
+- **No dispatch rule holds this line.** Everything in this study together is worth a few minutes. The cliff is worth forty.
+- **Measure turnaround before buying vehicles.** Handover is a third of each call's committed time and costs a process change rather than a procurement.
 
 ## Blood allocation as a minimum-cost flow
 
-Allocating blood units to patients is a bipartite matching under compatibility constraints, with a second objective underneath: among all allocations that serve the same number of patients, prefer the one that wastes the least scarce stock. That pair of objectives is exactly a minimum-cost maximum-flow problem.
+Allocating blood is a bipartite matching under compatibility constraints with a second objective underneath: among allocations serving the same number of patients, prefer the one that wastes the least scarce stock. That pair is exactly minimum-cost maximum-flow.
 
-**Compatibility.** For red cells, a donor unit is compatible with a recipient when the donor's antigens are a subset of the recipient's. Encoding each group as three bits (A, B, RhD) makes the test a componentwise comparison rather than a lookup table, and it generalises correctly to the eight groups without enumeration. O-negative is compatible with everyone because its bit vector is zero; AB-positive accepts everyone because its vector is all ones.
+**Compatibility.** A donor unit suits a recipient when the donor's antigens are a subset of the recipient's. Encoding each group as three bits (A, B, RhD) makes the test a componentwise comparison rather than a lookup table, and generalises correctly without enumeration.
 
-**Ghanaian group frequencies.** ABO distribution is taken from a 2024 nationwide systematic review covering studies across all regions of Ghana: O 54.72%, B 21.74%, A 19.65%, AB 3.89%, with Rh(D) negative at 7.72%. The pattern O > B > A > AB differs from European distributions, and it matters here: Ghana has proportionally more universal-donor O stock and fewer A-group patients than a model calibrated on European data would assume. ABO and Rh are combined assuming independence, which is an approximation.
+**Ghanaian frequencies.** ABO from a 2024 nationwide systematic review: O 54.72%, B 21.74%, A 19.65%, AB 3.89%, with Rh(D) negative at 7.72%, combined assuming independence. The pattern O > B > A > AB differs from European distributions and matters here: Ghana has proportionally more universal-donor O stock than a model calibrated on European data would assume.
 
-| Group | Share |  | Group | Share |
-| --- | --- | --- | --- | --- |
-| O+ | 50.5% |  | O- | 4.2% |
-| B+ | 20.1% |  | B- | 1.7% |
-| A+ | 18.1% |  | A- | 1.5% |
-| AB+ | 3.6% |  | AB- | 0.3% |
+**Network.** Source → one node per blood group with capacity equal to stock; group → every compatible patient request; request → sink with capacity equal to need. Maximum flow is the greatest number of units issuable; minimum cost among maximum flows decides who gets what.
 
-**Network construction.** A source connects to a node per blood group with capacity equal to units in stock. Each group connects to every compatible patient request with capacity equal to that request's need. Each request connects to a sink with capacity equal to its need. Maximum flow is the greatest number of units that can be issued; minimum cost among maximum flows selects which units go to whom. The solver augments along shortest paths using Bellman-Ford relaxation.
-
-**The cost function.** Each unit-to-patient edge carries a cost assembled from three terms: a *universality penalty* that rises with how precious the group is (O-negative 10, O-positive 4, Rh-negatives 5 to 6, A+ and B+ 2, AB+ 0), an *exact-match bonus* of -3, and an *urgency bonus* of -14 for P1 and -7 for P2. Since flow is maximised before cost is minimised, the urgency term does not change how many units are issued — it decides who receives them when supply is short, because serving a P1 patient is cheaper than serving a P3 one. The universality penalty is what stops the solver from spending O-negative on a patient who could have taken O-positive, a mistake that costs nothing today and costs a life next week.
-
-The live system's blood panel runs this solver on a fresh batch each time and reports how many O-negative units were spent. At full stock the answer is zero and every patient receives an exact match. Drop the stock to critical and substitutions begin, in the order the cost function prescribes.
+**Cost function.** A *universality penalty* rising with how precious the group is (O− 10, O+ 4, Rh-negatives 5–6, A+/B+ 2, AB+ 0), an *exact-match bonus* of −3, and an *urgency bonus* of −14 for P1 and −7 for P2. Since flow is maximised before cost is minimised, urgency does not change how many units are issued — it decides who receives them when supply is short. The universality penalty is what stops the solver spending O-negative on a patient who could have taken O-positive, a mistake that costs nothing today and a life next week.
 
 ## Correctness
 
-A simulation that produces plausible numbers from broken code is worse than no simulation, because it is persuasive. Five checks run as a suite, and every one must pass before any result in this document is regenerated.
+A simulation that produces plausible numbers from broken code is worse than no simulation, because it is persuasive. Six checks run as a suite.
 
 | Check | Method | Result |
 | --- | --- | --- |
-| Shortest paths agree | Dijkstra, A\*, bidirectional Dijkstra on 300 random pairs | max relative deviation 6.6 x 10⁻¹⁶ (floating-point noise) |
-| Heuristic never overestimates | h(u) compared against true distance for \~7400 node-target pairs | max excess exactly 0 |
-| Hungarian is optimal | Compared against exhaustive brute force on 400 random matrices | identical every time |
-| Hopcroft-Karp is correct | Matching size compared against Kuhn's algorithm on 200 random bipartite graphs | identical every time |
-| Min-cost max-flow is correct | A hand-computed instance with a known answer | flow 4, cost 16, as expected |
+| The graph is genuinely directed | d(s,t) vs d(t,s) on random pairs | asymmetric on 36 of 40, up to 9.6% |
+| Shortest paths agree | Dijkstra, A\*, ALT A\*, bidirectional on 120 pairs | max relative deviation 1.07e-15 |
+| Great-circle bound admissible | h vs true distance, 26,325 node-target pairs | max excess 0.00 |
+| ALT bound admissible | same | max excess 3.6e-12 (floating-point noise) |
+| Hungarian optimal | vs exhaustive brute force, 400 matrices | identical every time |
+| Hopcroft–Karp correct | vs Kuhn's algorithm, 200 graphs | identical every time |
+| Min-cost max-flow correct | hand-computed instance | flow 4, cost 16, as expected |
 
-The first two are the ones that matter most, because they are properties rather than spot checks. Three independent shortest-path implementations agreeing to machine precision on 300 random queries is strong evidence that all three are right; one wrong implementation would have to be wrong in exactly the same way as the others. And checking admissibility empirically against true distances catches heuristic bugs that no amount of reasoning about the formula will, which is precisely what happened.
+The admissibility checks are the ones that matter, because they are properties rather than spot checks — and because a directed graph is exactly where a heuristic can be wrong in a way that still produces plausible routes.
 
-**Two real bugs, both found by measurement rather than inspection.**
+**Four real bugs, all found by measurement rather than inspection.**
 
-1. *The heuristic overestimated by 33 milliseconds.* V\_max was hard-coded to the highway free-flow speed, and the per-edge congestion multiplier could fall just below 1, letting a single edge be traversed fractionally faster than the bound. A\* was no longer guaranteed optimal. Fixed by deriving V\_max from the network.
-2. *Diverted units teleported.* Described in the simulation section: a stale arrival event marked units as reaching patients they had not reached. It inflated results in favour of the policy under test. Fixed with generation-stamped events.
+1. *The heuristic overestimated by 33 ms.* V_max hard-coded to the highway free-flow speed while a congestion quirk let one edge exceed it. Fixed by deriving V_max from the network.
+2. *Diverted units teleported.* A stale arrival event marked units as reaching patients they had not reached, and it flattered the policy under test. Fixed with generation-stamped events.
+3. *The simulation was run beyond its capacity.* With the teleporting fixed, mean response jumped to two hours — not a new bug but an operating point past saturation, which bug 2 had been hiding. That accident produced the capacity-cliff finding.
+4. *The harness was broken in a way that looked perfect.* Moving to real geometry, dispatch was made to fire on every call arrival. More realistic, and it destroyed the batching window, so every assignment problem became 1×m and all three strategies returned **byte-identical results** — `0.00% ±0.00` down every row of the mass-casualty table. A comparison in which nothing differs is not a null result; it is a broken experiment. The tell was that it was too clean.
 
-Both bugs produced results that looked reasonable. The second one produced results that looked *good* — it made diversion appear beneficial, which is the conclusion a reader would expect and therefore the one least likely to be questioned. The result reversed when it was fixed.
-
-One property is enforced structurally rather than tested: the network is verified connected by breadth-first search at build time, so no route query can fail for want of a path.
+Bug 4 is the one worth generalising from. Bugs 1 to 3 produced wrong numbers. Bug 4 produced a wrong *experiment*, and no amount of checking the algorithms would have caught it.
 
 ## Limitations
 
-What this model does not know, stated plainly, because a reviewer will find these anyway and it is better to have named them first.
+- **Travel times are modelled, not observed.** Free-flow speeds by class with a congestion gradient. No time-of-day variation, no junction or turn delay, no banned turns beyond one-way tags.
+- **Demand is invented.** Arrival rate, intensity surface and the 22/41/37 priority mix are modelling choices, not Ghanaian incidence data.
+- **Service times are plausible, not measured.** From general EMS practice, not from Komfo Anokye. Handover drives everything: at 12–22 minutes it is already a third of each call's committed time, and the cliff moves sharply left if real turnaround is worse.
+- **Blood inventory is static** — no replenishment, shelf life, crossmatching delay or component separation.
+- **Results are conditional on an assumed load.** Finding 3b shows a policy conclusion fading between 6 and 7 calls an hour.
+- **OSM coverage is uneven**, biasing the demand surface toward well-mapped neighbourhoods.
+- **No cancellations, multi-unit responses, refusals, inter-facility transfers, or ambulances caught in the incidents they are responding to.**
 
-**The geometry is synthetic.** Coordinates are hand-placed approximations of real Kumasi localities; corridors are a stylised version of the real road layout; cross-streets are generated by proximity, not surveyed. Absolute response times are therefore not predictions. Replacing the graph with an OpenStreetMap extract is a contained change and is the first thing to do with real resources.
-
-**Travel times are modelled, not observed.** Congestion is a smooth decay from the city centre plus a fixed per-edge variation. Real Kumasi congestion is lumpy and time-of-day dependent: Suame Magazine at closing, the Kejetia approaches on market days, the Accra road at the Ejisu end. Only a static load and a global surge multiplier are modelled. Time-dependent edge weights would break the current admissibility argument and need the standard treatment for time-dependent shortest paths.
-
-**Demand is invented.** Call rate, the exponential intensity surface and the 22/41/37 priority mix are modelling choices, not Ghanaian incidence data. The National Ambulance Service holds the real figures. Every *comparison* in this document is between policies facing the same invented demand, which is what makes the comparisons meaningful even though the demand is not.
-
-**Service times are plausible, not measured.** On-scene and handover ranges come from general EMS practice, not from Komfo Anokye. Handover in particular drives everything: at 12-22 minutes it already consumes a third of each call's committed time, and the capacity finding is sensitive to it. If real turnaround at KATH is 45 minutes, the cliff moves sharply left.
-
-**Blood inventory is static.** Stock does not replenish, there is no shelf life, no crossmatching delay, no distinction between whole blood and components, and no transport time from bank to theatre. The allocation mathematics is right; the inventory dynamics around it are absent.
-
-**No cancellations, no multi-unit responses, no refusals, no inter-facility transfers, no helicopter, no traffic incidents blocking the network that an ambulance is itself caught in.**
-
-**What the model does claim.** That on a network with a realistic topology and a plausible demand surface, the relative ranking of dispatch and siting policies is as measured, and the mechanisms behind those rankings — degeneracy of the assignment problem under light load, coverage loss from diversion, the dominance of standby siting, the capacity cliff — are structural rather than artefacts of the parameters. Those mechanisms are what would transfer to a real deployment. The specific minutes would not.
+**What the model does claim:** that on the real Kumasi street network with plausible traffic, the relative ranking of dispatch and siting policies is as measured, and that the mechanisms behind those rankings — centrally clustered hospitals making diversion valuable, degeneracy of the assignment problem under light load, the dominance of capacity — are structural rather than artefacts of the parameters.
 
 ## Questions a reviewer will ask
 
-**"Your optimal assignment doesn't beat greedy. Why build it?"** Because it does, in the regime that kills people. Routine operations present no choice to optimise 97% of the time. Mass-casualty incidents present nothing but choice, and there the same algorithm reaches critical patients 43% sooner. The right question is not whether an optimiser beats a heuristic on average, but what distribution of problem instances it faces and where in that distribution the stakes sit.
+**"Your optimal assignment doesn't beat greedy. Why build it?"** Because it does, in the regime that kills people. Routine operations present no choice 97% of the time. Mass-casualty incidents present nothing but choice, and there it reaches critical patients a third sooner. The question is not whether an optimiser beats a heuristic on average, but what distribution of problem instances it faces and where in that distribution the stakes sit.
 
-**"Isn't the Hungarian algorithm overkill at this scale?"** At twenty units it runs in microseconds, so the cost is zero and the asymptotic argument is irrelevant. It would matter at national scale: O(n³) on 500 units is still only about 10⁸ operations, so even then it holds. The implementation detail that does matter is padding rectangular matrices with zero-cost dummies, which keeps surplus units and surplus calls from needing special cases.
+**"Why did a finding reverse when you changed the map?"** Because the mechanism depends on geography the synthetic map got wrong. Kumasi's hospitals cluster near the centre; a unit returning to one drives through the highest-demand part of the city. A hand-built network with evenly spread facilities cannot produce that, and did not. It is the strongest argument in this project for using real data, and the reason the first edition's claim was hedged.
 
-**"Why is A\* with a straight-line heuristic so disappointing?"** Because the heuristic is denominated in free-flow kilometres while the cost function is denominated in congested minutes. Dividing by the network's maximum speed is required for admissibility and makes the bound loose everywhere traffic is slower than that — which is everywhere. ALT fixes it by measuring the bound in the same units as the cost.
+**"Isn't the Hungarian algorithm overkill at this scale?"** At twenty units it runs in microseconds, so the cost is zero. The implementation detail that matters is padding rectangular matrices with zero-cost dummies.
 
-**"How do you know your results aren't noise?"** Common random numbers plus paired replications. Every policy faces an identical incident stream, and the statistic is the per-replication paired difference. The siting result has t = -6.04 on mean response and t = 9.99 on 8-minute coverage; the diversion result t = 2.39; the assignment result t = -0.07, which is why it is reported as a null rather than a small win.
+**"Why is A\* with a straight-line heuristic so disappointing?"** The bound is in free-flow kilometres while the cost is in congested minutes. ALT fixes it by measuring the bound in the same units as the cost.
 
-**"Your map isn't real."** Correct, and stated in two places. Absolute times are not predictions. Policy *rankings* on a fixed network are, and swapping in OpenStreetMap data changes only the graph-construction file.
+**"How do you know your results aren't noise?"** Common random numbers plus paired replications; the statistic is the per-replication paired difference. Diversion is t = −8.04, siting t = −8.15, assignment t = 1.31 — which is why the last is reported as a null.
 
-**"Why 8 minutes as the target?"** It is the international benchmark for life-threatening calls and makes the model comparable with published EMS literature. It is almost certainly the wrong target for Kumasi; the system reports the full response-time distribution, so any threshold can be read off it.
+**"Does the siting result hold at other call volumes?"** No. It fades from −21.7% at two calls an hour to about zero at seven. Finding 3b documents it. That was found after publication, because a reader asked.
 
-**"Could this actually be deployed?"** Not as it stands — it is a simulation, not a dispatch console. But the siting result needs no deployment at all. It is a recommendation about where vehicles park between calls, and it can be acted on with the fleet that exists today.
+**"Could this be deployed?"** Not as it stands — it is a simulation, not a dispatch console. But the diversion result needs no deployment at all. It is a rule about what a controller does when a call arrives and the nearest unit happens to be driving home empty.
 
-**"What would falsify your main finding?"** Real travel-time data showing that the hospitals are better distributed relative to actual demand than this model's intensity surface implies, or demand concentrated near the existing facilities rather than spread across the metropolis. Both are testable the moment real call records are available, and both are the first things worth testing.
+**"What would falsify your main finding?"** Real travel-time data showing the return journey does not pass through high-demand areas, or real call records showing demand concentrated away from the centre. Both are testable the moment real data is available.
 
 ## Where to take it next
 
-In order of what each step buys per unit of effort.
+1. **Real call records** from the National Ambulance Service. Arrival rates by hour and day, locations, priority mix, outcomes. The demand surface stops being an assumption and the capacity cliff acquires a position on the real axis.
+2. **Measure hospital turnaround** at Komfo Anokye. A week of stopwatch data would say whether the cheapest extra capacity is a vehicle or a trolley.
+3. **Time-dependent travel times.** Peak-hour weights per arc, which turns routing into the time-dependent shortest-path problem and breaks the current admissibility argument — the heuristic must then bound the minimum over departure times.
+4. **Turn restrictions and junction delay.** The graph honours one-way tags but not banned turns, which matters most in the congested core.
+5. **Dynamic redeployment.** Where should each unit go after clearing a hospital, given where the others are? The maximal expected coverage problem, solved repeatedly. Given that diversion alone is worth 17%, this is where the remaining headroom probably sits.
+6. **A dispatcher console**, only once 1 and 2 are done. A simulator that advises is useful; a console that advises wrongly is dangerous.
 
-1. **Swap in a real road network.** An OpenStreetMap extract of the Kumasi metropolis gives true geometry, real road classes and one-way restrictions. One-way streets make the graph directed, which breaks the ALT bound as formulated here — the fix is forward and backward distance tables per landmark, and it is well documented. This is the single change that converts every result from relative to absolute.
-2. **Get real call records.** Arrival rates by hour and day, locations, priority mix and outcomes from the National Ambulance Service. The intensity surface stops being an assumption and the capacity cliff acquires a position on the real axis.
-3. **Measure hospital turnaround.** Handover is a third of every call's committed time and nobody has to buy an ambulance to shorten it. A week of stopwatch data at KATH would tell you whether the cheapest extra capacity in the system is a vehicle or a trolley.
-4. **Time-dependent travel times.** Peak-hour weights per edge, which turns routing into the time-dependent shortest-path problem and makes the standby-post solution a function of the hour — units at Suame in the morning may belong at Asokwa by evening.
-5. **Dynamic redeployment.** Right now posts are static. The richer problem is deciding, every time a unit clears a hospital, which post it should return to given where the remaining units currently are. That is the maximal expected coverage problem, solved repeatedly, and it is where the published EMS literature has been most active.
-6. **A dispatcher console.** Only once the layers beneath it are grounded in real data. A simulator that advises is useful; a console that advises wrongly is dangerous.
-
-**The one recommendation that needs none of this.** Finding 3 does not depend on better data to be worth testing: park the existing ambulances somewhere other than the hospital forecourt, measure response times for a month, and compare. It costs a memo. Everything else on this list costs a project.
+**The recommendation that needs none of this.** Finding 1 can be tested with the fleet that exists today: when a call arrives and the nearest unit is driving back empty, send it. Measure for a month. That costs a memo.
 
 ## Sources
 
-- Blood group frequencies: [Phenotypic and Allelic Frequencies of ABO and Rh(D) Blood Antigens in Ghana: A Systematic Review](https://pmc.ncbi.nlm.nih.gov/articles/PMC11669777/), *Immunity, Inflammation & Disease*, December 2024. Nationwide review across all regions of Ghana: O 54.72%, B 21.74%, A 19.65%, AB 3.89%; Rh(D) negative 7.72%.
-- Every other figure in this document was produced by the simulator described above. The algorithms are textbook: Dijkstra; Hart, Nilsson and Raphael's A\*; Goldberg and Harrelson's ALT; the Kuhn-Munkres assignment algorithm; Hopcroft-Karp; successive shortest-path minimum-cost flow; and the Teitz-Bart swap heuristic for p-median.
+- Road network: © OpenStreetMap contributors, ODbL, via the Ghana extract in [Eselase-Noble/ghmap](https://github.com/Eselase-Noble/ghmap).
+- Blood group frequencies: [Phenotypic and Allelic Frequencies of ABO and Rh(D) Blood Antigens in Ghana: A Systematic Review](https://pmc.ncbi.nlm.nih.gov/articles/PMC11669777/), *Immunity, Inflammation & Disease*, December 2024.
+- Algorithms: Dijkstra; Hart, Nilsson and Raphael (A\*); Goldberg and Harrelson (ALT); Kuhn and Munkres; Hopcroft and Karp; Teitz and Bart (p-median).

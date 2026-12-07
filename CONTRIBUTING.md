@@ -28,12 +28,14 @@ There is no bundler and no transpiler. `build.js` concatenates `src/*.js` into `
 
 Ordered roughly by effort. Each says what it would prove, not just what to do.
 
-### 1. Replace the synthetic road network with real OpenStreetMap data
-**Difficulty: medium · Impact: the highest in this list**
+### 1. ~~Replace the synthetic road network with real OpenStreetMap data~~ — done
+**Shipped December 2026.**
 
-`src/graph.js` builds the network from hand-placed landmark coordinates and stylised corridors. Everything above it — routing, dispatch, siting — treats the graph as opaque, so swapping in a real extract of Kumasi changes one file and converts every result from relative to absolute.
+The network is now a real OSM extract: 38,955 nodes, 101,438 directed arcs, built by `tools/build-kumasi-network.py`. One-way streets made the graph directed, which broke the ALT bound and required forward *and* backward landmark tables — see `buildALT()` in `src/algos.js`.
 
-Watch out for one-way streets: they make the graph directed, which breaks the ALT bound as currently formulated. The fix is forward *and* backward distance tables per landmark. `buildALT()` in `src/algos.js` is where that lives.
+It reversed a finding: diverting returning units measured 1.7% *worse* on the synthetic map and is 17.2% *better* on real geometry. Left here as a record of what changing the data was worth.
+
+**Follow-on work that is still open:** turn restrictions and junction delay. The graph honours one-way tags but not banned turns, which matter most in the congested core.
 
 ### 2. Add time-dependent travel times
 **Difficulty: medium-hard**

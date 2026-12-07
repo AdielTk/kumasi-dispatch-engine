@@ -1,9 +1,11 @@
 {
   "name": "kumasi-dispatch-engine",
   "version": "1.0.0",
-  "description": "Ambulance dispatch and blood allocation for Kumasi, Ghana, solved with shortest-path, assignment, facility-location and minimum-cost-flow algorithms, and measured against the naive policies they replace.",
+  "description": "Ambulance dispatch and blood allocation for Kumasi, Ghana, on the real OpenStreetMap street network, solved with shortest-path, assignment, facility-location and minimum-cost-flow algorithms and measured against the naive policies they replace.",
   "license": "MIT",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "build": "node build.js",
     "verify": "node bench/verify.js",
@@ -11,14 +13,28 @@
     "bench:sim": "node bench/simulation.js",
     "bench:mci": "node bench/mass-casualty.js",
     "bench:siting": "node bench/siting.js",
-    "bench:all": "npm run verify && npm run bench:routing && npm run bench:sim && npm run bench:mci && npm run bench:siting"
+    "bench:load": "node bench/siting-vs-load.js",
+    "bench:all": "npm run verify && npm run bench:routing && npm run bench:sim && npm run bench:mci && npm run bench:siting && npm run bench:load"
   },
   "keywords": [
-    "emergency-medical-services", "ambulance-dispatch", "operations-research",
-    "shortest-path", "a-star", "alt-algorithm", "hungarian-algorithm",
-    "min-cost-max-flow", "p-median", "facility-location",
-    "discrete-event-simulation", "ghana", "kumasi", "global-health"
+    "emergency-medical-services",
+    "ambulance-dispatch",
+    "operations-research",
+    "shortest-path",
+    "a-star",
+    "alt-algorithm",
+    "hungarian-algorithm",
+    "min-cost-max-flow",
+    "p-median",
+    "facility-location",
+    "discrete-event-simulation",
+    "ghana",
+    "kumasi",
+    "global-health"
   ],
-  "repository": { "type": "git", "url": "https://github.com/AdielTk/kumasi-dispatch-engine" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AdielTk/kumasi-dispatch-engine"
+  },
   "dependencies": {}
 }

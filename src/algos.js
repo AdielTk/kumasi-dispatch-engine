@@ -1,20 +1,25 @@
 /* ============================================================
-   ALGORITHM CORE
-   Binary heap · Dijkstra · A* · bidirectional Dijkstra ·
-   Hungarian (Kuhn–Munkres) · Hopcroft–Karp · min-cost max-flow
-   All index-based, no object allocation in hot loops.
+   ALGORITHM CORE — directed graph
+   Binary heap · Dijkstra (forward and reverse) · A* ·
+   bidirectional Dijkstra · ALT with forward AND backward
+   landmark tables · Hungarian · Hopcroft–Karp · min-cost flow
+
+   One-way streets make the graph directed. That breaks the
+   symmetric ALT bound used on an undirected graph: d(u,v) is
+   no longer d(v,u), so a single distance table per landmark is
+   not a valid bound. Two tables per landmark are needed.
    ============================================================ */
 'use strict';
 
-/* ---------- binary min-heap with decrease-key -------------- */
 class MinHeap {
   constructor(n) {
     this.key = new Float64Array(n + 1);
     this.item = new Int32Array(n + 1);
-    this.pos = new Int32Array(n).fill(-1);   // item -> heap slot
+    this.pos = new Int32Array(n).fill(-1);
     this.size = 0;
   }
   get length() { return this.size; }
+  clear() { for (let i = 1; i <= this.size; i++) this.pos[this.item[i]] = -1; this.size = 0; }
   push(item, key) {
     const p = this.pos[item];
     if (p !== -1) { if (key < this.key[p]) { this.key[p] = key; this._up(p); } return; }
@@ -57,102 +62,69 @@ class MinHeap {
 
 const INF = Infinity;
 
-/* ---------- Dijkstra (one-to-one, early exit) --------------- */
-function dijkstra(net, src, goal, surge = 1) {
-  const N = net.nodes.length;
-  const dist = new Float64Array(N).fill(INF);
-  const prevE = new Int32Array(N).fill(-1);
-  const done = new Uint8Array(N);
-  const pq = new MinHeap(N);
-  let expanded = 0, pushes = 0;
-  dist[src] = 0; pq.push(src, 0); pushes++;
-  while (pq.length) {
-    const u = pq.pop();
-    if (done[u]) continue;
-    done[u] = 1; expanded++;
-    if (u === goal) break;
-    const du = dist[u];
-    for (const ek of net.nodes[u].adj) {
-      const e = net.edges[ek];
-      const v = e.a === u ? e.b : e.a;
-      if (done[v]) continue;
-      const nd = du + net.cost(e, surge);
-      if (nd < dist[v]) { dist[v] = nd; prevE[v] = ek; pq.push(v, nd); pushes++; }
-    }
-  }
-  return { cost: dist[goal], dist, prevE, expanded, pushes };
-}
-
-/* ---------- Dijkstra one-to-all (for ETA tables) ------------ */
+/* ---------- one-to-all, forward: d(src, ·) ---------- */
 function dijkstraAll(net, src, surge = 1) {
-  const N = net.nodes.length;
-  const dist = new Float64Array(N).fill(INF);
-  const prevE = new Int32Array(N).fill(-1);
-  const done = new Uint8Array(N);
-  const pq = new MinHeap(N);
-  dist[src] = 0; pq.push(src, 0);
+  const { n, fOff, fArc, aTo } = net;
+  const dist = new Float64Array(n).fill(INF);
+  const prev = new Int32Array(n).fill(-1);
+  const done = new Uint8Array(n);
+  const pq = new MinHeap(n);
   let expanded = 0;
+  dist[src] = 0; pq.push(src, 0);
   while (pq.length) {
     const u = pq.pop();
     if (done[u]) continue;
     done[u] = 1; expanded++;
     const du = dist[u];
-    for (const ek of net.nodes[u].adj) {
-      const e = net.edges[ek];
-      const v = e.a === u ? e.b : e.a;
+    for (let i = fOff[u]; i < fOff[u + 1]; i++) {
+      const k = fArc[i], v = aTo[k];
       if (done[v]) continue;
-      const nd = du + net.cost(e, surge);
-      if (nd < dist[v]) { dist[v] = nd; prevE[v] = ek; pq.push(v, nd); }
+      const nd = du + net.cost(k, surge);
+      if (nd < dist[v]) { dist[v] = nd; prev[v] = k; pq.push(v, nd); }
     }
   }
-  return { dist, prevE, expanded };
+  return { dist, prev, expanded };
 }
 
-/* ---------- A* with haversine/V_MAX heuristic --------------
-   h(u) = greatCircle(u, goal) / V_MAX
-   Admissible: no edge is traversed faster than V_MAX and the
-   great-circle distance never exceeds the road distance, so
-   h(u) <= true remaining travel time. Also consistent.
-   ----------------------------------------------------------- */
-function astar(net, src, goal, surge = 1) {
-  const N = net.nodes.length;
-  const g = new Float64Array(N).fill(INF);
-  const prevE = new Int32Array(N).fill(-1);
-  const done = new Uint8Array(N);
-  const pq = new MinHeap(N);
-  let expanded = 0, pushes = 0;
-  g[src] = 0; pq.push(src, net.h(src, goal)); pushes++;
+/* ---------- one-to-all, reverse: d(·, dst) ----------
+   Travel times INTO a node. This is what dispatch needs: how
+   long every ambulance would take to reach one incident. On a
+   directed graph it is a different computation from the above. */
+function dijkstraAllTo(net, dst, surge = 1) {
+  const { n, bOff, bArc, aFrom } = net;
+  const dist = new Float64Array(n).fill(INF);
+  const next = new Int32Array(n).fill(-1);
+  const done = new Uint8Array(n);
+  const pq = new MinHeap(n);
+  let expanded = 0;
+  dist[dst] = 0; pq.push(dst, 0);
   while (pq.length) {
     const u = pq.pop();
     if (done[u]) continue;
     done[u] = 1; expanded++;
-    if (u === goal) break;
-    const gu = g[u];
-    for (const ek of net.nodes[u].adj) {
-      const e = net.edges[ek];
-      const v = e.a === u ? e.b : e.a;
+    const du = dist[u];
+    for (let i = bOff[u]; i < bOff[u + 1]; i++) {
+      const k = bArc[i], v = aFrom[k];
       if (done[v]) continue;
-      const ng = gu + net.cost(e, surge);
-      if (ng < g[v]) { g[v] = ng; prevE[v] = ek; pq.push(v, ng + net.h(v, goal)); pushes++; }
+      const nd = du + net.cost(k, surge);
+      if (nd < dist[v]) { dist[v] = nd; next[v] = k; pq.push(v, nd); }
     }
   }
-  return { cost: g[goal], dist: g, prevE, expanded, pushes };
+  return { dist, next, expanded };
 }
 
-/* A* that records the order nodes were settled, for the UI animation */
-function astarTraced(net, src, goal, surge = 1) {
-  const r = astarInternal(net, src, goal, surge, true);
-  return r;
-}
-function astarInternal(net, src, goal, surge, trace) {
-  const N = net.nodes.length;
-  const g = new Float64Array(N).fill(INF);
-  const prevE = new Int32Array(N).fill(-1);
-  const done = new Uint8Array(N);
-  const pq = new MinHeap(N);
+/* ---------- point-to-point A* with a pluggable heuristic ----------
+   hFn === null gives plain Dijkstra. w > 1 gives w-admissible search. */
+function astarH(net, src, goal, hFn, w = 1, surge = 1, trace = false) {
+  const { n, fOff, fArc, aTo } = net;
+  const g = new Float64Array(n).fill(INF);
+  const prev = new Int32Array(n).fill(-1);
+  const done = new Uint8Array(n);
+  const pq = new MinHeap(n);
   const order = trace ? [] : null;
   let expanded = 0;
-  g[src] = 0; pq.push(src, net.h(src, goal));
+  const h = hFn || (() => 0);
+  g[src] = 0; pq.push(src, w * h(src, goal));
   while (pq.length) {
     const u = pq.pop();
     if (done[u]) continue;
@@ -160,87 +132,144 @@ function astarInternal(net, src, goal, surge, trace) {
     if (trace) order.push(u);
     if (u === goal) break;
     const gu = g[u];
-    for (const ek of net.nodes[u].adj) {
-      const e = net.edges[ek];
-      const v = e.a === u ? e.b : e.a;
+    for (let i = fOff[u]; i < fOff[u + 1]; i++) {
+      const k = fArc[i], v = aTo[k];
       if (done[v]) continue;
-      const ng = gu + net.cost(e, surge);
-      if (ng < g[v]) { g[v] = ng; prevE[v] = ek; pq.push(v, ng + net.h(v, goal)); }
+      const ng = gu + net.cost(k, surge);
+      if (ng < g[v]) { g[v] = ng; prev[v] = k; pq.push(v, ng + w * h(v, goal)); }
     }
   }
-  return { cost: g[goal], prevE, expanded, order };
+  return { cost: g[goal], dist: g, prev, expanded, order };
 }
+const dijkstra = (net, s, t, surge = 1) => astarH(net, s, t, null, 1, surge);
 
-/* ---------- bidirectional Dijkstra -------------------------
-   Stops when topF + topB >= mu (best path found so far).
-   ----------------------------------------------------------- */
+/* ---------- bidirectional Dijkstra on a directed graph ----------
+   Forward search follows out-arcs from the source; the reverse
+   search follows in-arcs from the target. */
 function biDijkstra(net, src, goal, surge = 1) {
-  if (src === goal) return { cost: 0, expanded: 1, meet: src, prevF: null, prevB: null };
-  const N = net.nodes.length;
-  const dF = new Float64Array(N).fill(INF), dB = new Float64Array(N).fill(INF);
-  const pF = new Int32Array(N).fill(-1), pB = new Int32Array(N).fill(-1);
-  const sF = new Uint8Array(N), sB = new Uint8Array(N);
-  const qF = new MinHeap(N), qB = new MinHeap(N);
+  if (src === goal) return { cost: 0, expanded: 1 };
+  const { n, fOff, fArc, aTo, bOff, bArc, aFrom } = net;
+  const dF = new Float64Array(n).fill(INF), dB = new Float64Array(n).fill(INF);
+  const sF = new Uint8Array(n), sB = new Uint8Array(n);
+  const qF = new MinHeap(n), qB = new MinHeap(n);
   dF[src] = 0; qF.push(src, 0);
   dB[goal] = 0; qB.push(goal, 0);
-  let mu = INF, meet = -1, expanded = 0;
-  let topF = 0, topB = 0;
+  let mu = INF, expanded = 0, topF = 0, topB = 0;
   while (qF.length && qB.length) {
     if (topF + topB >= mu) break;
-    const forward = qF.length <= qB.length;   // expand the smaller frontier
+    const forward = qF.length <= qB.length;
     const q = forward ? qF : qB;
-    const d = forward ? dF : dB, s = forward ? sF : sB, p = forward ? pF : pB;
+    const d = forward ? dF : dB, s = forward ? sF : sB;
     const od = forward ? dB : dF, os = forward ? sB : sF;
+    const off = forward ? fOff : bOff, arcs = forward ? fArc : bArc;
+    const other = forward ? aTo : aFrom;
     const u = q.pop();
     if (s[u]) continue;
     s[u] = 1; expanded++;
     if (forward) topF = d[u]; else topB = d[u];
     const du = d[u];
-    for (const ek of net.nodes[u].adj) {
-      const e = net.edges[ek];
-      const v = e.a === u ? e.b : e.a;
-      const nd = du + net.cost(e, surge);
-      if (nd < d[v]) { d[v] = nd; p[v] = ek; q.push(v, nd); }
-      if (os[v] && d[v] + od[v] < mu) { mu = d[v] + od[v]; meet = v; }
+    if (os[u] && du + od[u] < mu) mu = du + od[u];
+    for (let i = off[u]; i < off[u + 1]; i++) {
+      const k = arcs[i], v = other[k];
+      const nd = du + net.cost(k, surge);
+      if (nd < d[v]) { d[v] = nd; q.push(v, nd); }
+      if (os[v] && d[v] + od[v] < mu) mu = d[v] + od[v];
     }
-    if (os[u] && du + od[u] < mu) { mu = du + od[u]; meet = u; }
   }
-  return { cost: mu, expanded, meet, prevF: pF, prevB: pB };
+  return { cost: mu, expanded };
 }
 
-/* reconstruct a node path from a prevE array */
-function pathFrom(net, prevE, src, goal) {
+/* reconstruct a node path from a prev-arc array */
+function pathFrom(net, prev, src, goal) {
   const out = [];
   let u = goal, guard = 0;
-  while (u !== src && guard++ < 1e6) {
-    const ek = prevE[u];
-    if (ek < 0) return null;
+  while (u !== src && guard++ < 1e7) {
+    const k = prev[u];
+    if (k < 0) return null;
     out.push(u);
-    const e = net.edges[ek];
-    u = e.a === u ? e.b : e.a;
+    u = net.aFrom[k];
   }
   out.push(src);
   return out.reverse();
 }
+/* the arcs of that path, in order — needed to draw real road shapes */
+function arcsFrom(net, prev, src, goal) {
+  const out = [];
+  let u = goal, guard = 0;
+  while (u !== src && guard++ < 1e7) {
+    const k = prev[u];
+    if (k < 0) return null;
+    out.push(k);
+    u = net.aFrom[k];
+  }
+  return out.reverse();
+}
+
+/* ============================================================
+   ALT for a DIRECTED graph
+   For landmark L we store both trees:
+     dFrom[L][v] = d(L, v)     (forward Dijkstra from L)
+     dTo[L][v]   = d(v, L)     (reverse Dijkstra into L)
+   Both of these are lower bounds on d(u,t):
+     d(u,t) >= d(u,L) - d(t,L) = dTo[L][u]   - dTo[L][t]
+     d(u,t) >= d(L,t) - d(L,u) = dFrom[L][t] - dFrom[L][u]
+   The maximum over landmarks and over both forms is admissible
+   and consistent, so A* still returns exact shortest paths.
+   ============================================================ */
+function selectLandmarks(net, k = 12) {
+  const picked = [];
+  const minD = new Float64Array(net.n).fill(INF);
+  let cur = 0;
+  for (let r = 0; r < k; r++) {
+    const { dist } = dijkstraAll(net, cur);
+    picked.push(cur);
+    let best = -1, bv = -1;
+    for (let u = 0; u < net.n; u++) {
+      if (dist[u] < minD[u]) minD[u] = dist[u];
+      if (isFinite(minD[u]) && minD[u] > bv) { bv = minD[u]; best = u; }
+    }
+    cur = best >= 0 ? best : (cur + 7919) % net.n;
+  }
+  return picked;
+}
+
+function buildALT(net, k = 12) {
+  const t0 = Date.now();
+  const landmarks = selectLandmarks(net, k);
+  const from = landmarks.map(L => dijkstraAll(net, L).dist);
+  const to = landmarks.map(L => dijkstraAllTo(net, L).dist);
+  return { landmarks, from, to, k: landmarks.length,
+           prepMs: Date.now() - t0,
+           bytes: landmarks.length * net.n * 8 * 2 };
+}
+
+function altH(alt, u, t) {
+  let best = 0;
+  const K = alt.k;
+  for (let i = 0; i < K; i++) {
+    const tt = alt.to[i], ff = alt.from[i];
+    const a = tt[u] - tt[t];
+    if (a > best) best = a;
+    const b = ff[t] - ff[u];
+    if (b > best) best = b;
+  }
+  return best;
+}
 
 /* ============================================================
    HUNGARIAN ALGORITHM (Kuhn–Munkres), O(n^3)
-   Rectangular: pads to a square with 0-cost dummies.
-   Returns assignment of rows -> cols (or -1) and total cost.
    ============================================================ */
 function hungarian(costIn) {
   const nR = costIn.length;
   if (nR === 0) return { rowToCol: [], cost: 0 };
   const nC = costIn[0].length;
   const n = Math.max(nR, nC);
-  const BIG = 0;   // dummies cost 0 so they never distort real choices
   const a = [];
   for (let i = 0; i < n; i++) {
     const row = new Float64Array(n);
-    for (let j = 0; j < n; j++) row[j] = (i < nR && j < nC) ? costIn[i][j] : BIG;
+    for (let j = 0; j < n; j++) row[j] = (i < nR && j < nC) ? costIn[i][j] : 0;
     a.push(row);
   }
-  // u/v potentials, p = col -> row, way = parent col
   const u = new Float64Array(n + 1), v = new Float64Array(n + 1);
   const p = new Int32Array(n + 1).fill(0), way = new Int32Array(n + 1).fill(0);
   for (let i = 1; i <= n; i++) {
@@ -275,7 +304,6 @@ function hungarian(costIn) {
   return { rowToCol, cost: total };
 }
 
-/* greedy baseline: repeatedly take the globally cheapest free pair */
 function greedyAssign(cost) {
   const nR = cost.length; if (!nR) return { rowToCol: [], cost: 0 };
   const nC = cost[0].length;
@@ -283,7 +311,7 @@ function greedyAssign(cost) {
   const usedC = new Uint8Array(nC), usedR = new Uint8Array(nR);
   let total = 0;
   const m = Math.min(nR, nC);
-  for (let k = 0; k < m; k++) {
+  for (let s = 0; s < m; s++) {
     let best = INF, bi = -1, bj = -1;
     for (let i = 0; i < nR; i++) {
       if (usedR[i]) continue;
@@ -298,37 +326,29 @@ function greedyAssign(cost) {
   return { rowToCol, cost: total };
 }
 
-/* first-come-first-served baseline: incident order, nearest free unit */
 function fcfsAssign(cost) {
   const nR = cost.length; if (!nR) return { rowToCol: [], cost: 0 };
   const nC = cost[0].length;
   const rowToCol = new Array(nR).fill(-1);
-  const usedC = new Uint8Array(nC);
   let total = 0;
   for (let j = 0; j < nC; j++) {
-    // column = incident, taken in arrival order; pick nearest free ambulance row
     let best = INF, bi = -1;
     for (let i = 0; i < nR; i++) {
       if (rowToCol[i] !== -1) continue;
       if (cost[i][j] < best) { best = cost[i][j]; bi = i; }
     }
-    if (bi >= 0) { rowToCol[bi] = j; usedC[j] = 1; total += best; }
+    if (bi >= 0) { rowToCol[bi] = j; total += best; }
   }
   return { rowToCol, cost: total };
 }
 
-/* ============================================================
-   HOPCROFT–KARP: maximum cardinality bipartite matching
-   adj: array over left vertices of arrays of right vertices
-   ============================================================ */
 function hopcroftKarp(adj, nRight) {
   const nL = adj.length;
   const matchL = new Int32Array(nL).fill(-1);
   const matchR = new Int32Array(nRight).fill(-1);
   const dist = new Int32Array(nL);
-  let matching = 0, phases = 0;
+  let matching = 0;
   for (;;) {
-    // BFS layering from free left vertices
     const q = [];
     for (let u = 0; u < nL; u++) {
       if (matchL[u] === -1) { dist[u] = 0; q.push(u); } else dist[u] = -1;
@@ -338,13 +358,11 @@ function hopcroftKarp(adj, nRight) {
       const u = q[qi];
       for (const v of adj[u]) {
         const w = matchR[v];
-        if (w === -1) { found = true; }
+        if (w === -1) found = true;
         else if (dist[w] === -1) { dist[w] = dist[u] + 1; q.push(w); }
       }
     }
     if (!found) break;
-    phases++;
-    // DFS along layered graph
     const tryK = (u) => {
       for (const v of adj[u]) {
         const w = matchR[v];
@@ -356,14 +374,9 @@ function hopcroftKarp(adj, nRight) {
     };
     for (let u = 0; u < nL; u++) if (matchL[u] === -1 && tryK(u)) matching++;
   }
-  return { matchL, matchR, matching, phases };
+  return { matchL, matchR, matching };
 }
 
-/* ============================================================
-   MIN-COST MAX-FLOW (SPFA / Bellman–Ford augmentation)
-   Used for blood allocation: maximise units issued first,
-   then minimise substitution waste + urgency penalty.
-   ============================================================ */
 class MCMF {
   constructor(n) {
     this.n = n; this.to = []; this.cap = []; this.cost = []; this.next = [];
@@ -406,85 +419,7 @@ class MCMF {
 }
 
 if (typeof module !== 'undefined') module.exports = {
-  MinHeap, dijkstra, dijkstraAll, astar, astarTraced, biDijkstra, pathFrom,
+  MinHeap, dijkstra, dijkstraAll, dijkstraAllTo, astarH, biDijkstra,
+  pathFrom, arcsFrom, selectLandmarks, buildALT, altH,
   hungarian, greedyAssign, fcfsAssign, hopcroftKarp, MCMF,
 };
-
-/* ============================================================
-   ALT PREPROCESSING — A*, Landmarks, Triangle inequality
-   For undirected graphs with symmetric costs, for any landmark L
-       |d(L,u) - d(L,t)|  <=  d(u,t)
-   so the max over landmarks is an admissible, consistent and
-   much tighter heuristic than the great-circle bound.
-   ============================================================ */
-function selectLandmarks(net, k = 8) {
-  const N = net.nodes.length;
-  const picked = [];
-  // farthest-point selection: start from an arbitrary node, then
-  // repeatedly take the node furthest from everything chosen so far
-  let cur = 0;
-  const minD = new Float64Array(N).fill(INF);
-  for (let r = 0; r < k; r++) {
-    const { dist } = dijkstraAll(net, cur);
-    picked.push(cur);
-    let bestNode = -1, bestVal = -1;
-    for (let u = 0; u < N; u++) {
-      if (dist[u] < minD[u]) minD[u] = dist[u];
-      if (minD[u] > bestVal && isFinite(minD[u])) { bestVal = minD[u]; bestNode = u; }
-    }
-    cur = bestNode >= 0 ? bestNode : (cur + 7) % N;
-  }
-  return picked;
-}
-
-function buildALT(net, k = 8) {
-  const t0 = Date.now();
-  const landmarks = selectLandmarks(net, k);
-  const tables = landmarks.map(L => dijkstraAll(net, L).dist);
-  return { landmarks, tables, prepMs: Date.now() - t0, bytes: landmarks.length * net.nodes.length * 8 };
-}
-
-function altH(alt, u, t) {
-  let best = 0;
-  for (const tab of alt.tables) {
-    const d = Math.abs(tab[u] - tab[t]);
-    if (d > best) best = d;
-  }
-  return best;
-}
-
-/* A* with a pluggable heuristic and an optional weight.
-   weight w > 1 gives w-admissible search: cost <= w * optimal. */
-function astarH(net, src, goal, hFn, w = 1, surge = 1, trace = false) {
-  const N = net.nodes.length;
-  const g = new Float64Array(N).fill(INF);
-  const prevE = new Int32Array(N).fill(-1);
-  const done = new Uint8Array(N);
-  const pq = new MinHeap(N);
-  const order = trace ? [] : null;
-  let expanded = 0;
-  g[src] = 0; pq.push(src, w * hFn(src, goal));
-  while (pq.length) {
-    const u = pq.pop();
-    if (done[u]) continue;
-    done[u] = 1; expanded++;
-    if (trace) order.push(u);
-    if (u === goal) break;
-    const gu = g[u];
-    for (const ek of net.nodes[u].adj) {
-      const e = net.edges[ek];
-      const v = e.a === u ? e.b : e.a;
-      if (done[v]) continue;
-      const ng = gu + net.cost(e, surge);
-      if (ng < g[v]) { g[v] = ng; prevE[v] = ek; pq.push(v, ng + w * hFn(v, goal)); }
-    }
-  }
-  return { cost: g[goal], prevE, expanded, order };
-}
-
-if (typeof module !== 'undefined') {
-  module.exports.selectLandmarks = selectLandmarks;
-  module.exports.buildALT = buildALT;
-  module.exports.altH = altH;
-  module.exports.astarH = astarH;
-}
